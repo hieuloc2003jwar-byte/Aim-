@@ -1,0 +1,1140 @@
+-- LOC RAINBOW HUB | Gộp Bay NPC + FOV/Aim trong cùng bộ giao diện
+-- Hai nhóm chức năng được giữ lại; có nút aim nổi kéo-thả, bật/tắt và ẩn/hiện.
+
+do
+	-- PHẦN 1: Menu "Bay lên đầu NPC" (client) - kéo thả, thu nhỏ thành quả cầu cầu vồng, nút X xóa GUI
+	local Players = game:GetService("Players")
+	local UserInputService = game:GetService("UserInputService")
+	local RunService = game:GetService("RunService")
+
+	local player = Players.LocalPlayer
+	local playerGui = player:WaitForChild("PlayerGui")
+
+	local GUI_NAME = "NpcFlyMenu"
+	local MIN_HEIGHT, MAX_HEIGHT = 1, 8
+	local FLY_SPEED = 120
+	local TAP_THRESHOLD = 8
+	local ORB_SIZE = 56
+	local MENU_SIZE = Vector2.new(260, 190)
+
+	local oldGui = playerGui:FindFirstChild(GUI_NAME)
+	if oldGui then
+		oldGui:Destroy()
+	end
+
+	local connections = {}
+	local function connect(signal, callback)
+		local conn = signal:Connect(callback)
+		table.insert(connections, conn)
+		return conn
+	end
+
+	local flying = false
+	local targetHumanoid = nil
+	local currentHeight = 3
+	local npcSet = {}
+	local destroyed = false
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = GUI_NAME
+	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = 100
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.Parent = playerGui
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
+	mainFrame.Size = UDim2.fromOffset(MENU_SIZE.X, MENU_SIZE.Y)
+	mainFrame.Position = UDim2.fromOffset(16, 120)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Active = true
+	mainFrame.Visible = false
+	mainFrame.Parent = screenGui
+	Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+
+	local titleBar = Instance.new("Frame")
+	titleBar.Name = "TitleBar"
+	titleBar.Size = UDim2.new(1, 0, 0, 36)
+	titleBar.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
+	titleBar.BorderSizePixel = 0
+	titleBar.Active = true
+	titleBar.Parent = mainFrame
+	Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 10)
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -80, 1, 0)
+	titleLabel.Position = UDim2.fromOffset(10, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = "Bay lên đầu NPC"
+	titleLabel.TextColor3 = Color3.new(1, 1, 1)
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 15
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Parent = titleBar
+
+	local function makeTitleButton(text, xOffset, color)
+		local button = Instance.new("TextButton")
+		button.Size = UDim2.fromOffset(28, 28)
+		button.Position = UDim2.new(1, xOffset, 0, 4)
+		button.BackgroundColor3 = color
+		button.Text = text
+		button.TextColor3 = Color3.new(1, 1, 1)
+		button.Font = Enum.Font.GothamBold
+		button.TextSize = 16
+		button.AutoButtonColor = true
+		button.Parent = titleBar
+		Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+		return button
+	end
+
+	local minimizeButton = makeTitleButton("-", -68, Color3.fromRGB(90, 90, 110))
+	local closeButton = makeTitleButton("X", -34, Color3.fromRGB(200, 60, 60))
+
+	local heightLabel = Instance.new("TextLabel")
+	heightLabel.Size = UDim2.new(0, 150, 0, 30)
+	heightLabel.Position = UDim2.fromOffset(12, 48)
+	heightLabel.BackgroundTransparency = 1
+	heightLabel.Text = "Độ cao (1-8 stud):"
+	heightLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
+	heightLabel.Font = Enum.Font.Gotham
+	heightLabel.TextSize = 14
+	heightLabel.TextXAlignment = Enum.TextXAlignment.Left
+	heightLabel.Parent = mainFrame
+
+	local heightBox = Instance.new("TextBox")
+	heightBox.Size = UDim2.fromOffset(70, 30)
+	heightBox.Position = UDim2.new(1, -82, 0, 48)
+	heightBox.BackgroundColor3 = Color3.fromRGB(50, 50, 66)
+	heightBox.Text = tostring(currentHeight)
+	heightBox.PlaceholderText = "1-8"
+	heightBox.TextColor3 = Color3.new(1, 1, 1)
+	heightBox.Font = Enum.Font.GothamBold
+	heightBox.TextSize = 15
+	heightBox.ClearTextOnFocus = false
+	heightBox.Parent = mainFrame
+	Instance.new("UICorner", heightBox).CornerRadius = UDim.new(0, 6)
+
+	local toggleButton = Instance.new("TextButton")
+	toggleButton.Size = UDim2.new(1, -24, 0, 40)
+	toggleButton.Position = UDim2.fromOffset(12, 92)
+	toggleButton.BackgroundColor3 = Color3.fromRGB(60, 160, 90)
+	toggleButton.Text = "Bắt đầu bay"
+	toggleButton.TextColor3 = Color3.new(1, 1, 1)
+	toggleButton.Font = Enum.Font.GothamBold
+	toggleButton.TextSize = 16
+	toggleButton.Parent = mainFrame
+	Instance.new("UICorner", toggleButton).CornerRadius = UDim.new(0, 8)
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -24, 0, 36)
+	statusLabel.Position = UDim2.fromOffset(12, 142)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Text = "Trạng thái: đang tắt"
+	statusLabel.TextColor3 = Color3.fromRGB(180, 180, 195)
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 13
+	statusLabel.TextWrapped = true
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Parent = mainFrame
+
+	local orb = Instance.new("Frame")
+	orb.Name = "Orb"
+	orb.Size = UDim2.fromOffset(ORB_SIZE, ORB_SIZE)
+	orb.Position = UDim2.fromOffset(16, 120)
+	orb.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+	orb.BorderSizePixel = 0
+	orb.Active = true
+	orb.ZIndex = 5
+	orb.Parent = screenGui
+	Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
+
+	local orbStroke = Instance.new("UIStroke")
+	orbStroke.Thickness = 4
+	orbStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	orbStroke.Color = Color3.new(1, 1, 1)
+	orbStroke.Parent = orb
+
+	local orbGradient = Instance.new("UIGradient")
+	orbGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+		ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+		ColorSequenceKeypoint.new(0.34, Color3.fromRGB(0, 255, 0)),
+		ColorSequenceKeypoint.new(0.51, Color3.fromRGB(0, 255, 255)),
+		ColorSequenceKeypoint.new(0.68, Color3.fromRGB(0, 0, 255)),
+		ColorSequenceKeypoint.new(0.85, Color3.fromRGB(255, 0, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+	})
+	orbGradient.Parent = orbStroke
+
+	local orbText = Instance.new("TextLabel")
+	orbText.Size = UDim2.fromScale(1, 1)
+	orbText.BackgroundTransparency = 1
+	orbText.Text = "NPC"
+	orbText.TextColor3 = Color3.new(1, 1, 1)
+	orbText.Font = Enum.Font.GothamBold
+	orbText.TextSize = 14
+	orbText.ZIndex = 6
+	orbText.Active = false
+	orbText.Parent = orb
+
+	local function getScreenSize()
+		local size = screenGui.AbsoluteSize
+		if size.X <= 0 or size.Y <= 0 then
+			local camera = workspace.CurrentCamera
+			size = camera and camera.ViewportSize or Vector2.new(800, 600)
+		end
+		return size
+	end
+
+	local function clampPosition(position, elementSize)
+		local screenSize = getScreenSize()
+		local maxX = math.max(screenSize.X - elementSize.X, 0)
+		local maxY = math.max(screenSize.Y - elementSize.Y, 0)
+		return Vector2.new(math.clamp(position.X, 0, maxX), math.clamp(position.Y, 0, maxY))
+	end
+
+	local function getOffsetPosition(element)
+		return Vector2.new(element.Position.X.Offset, element.Position.Y.Offset)
+	end
+
+	local function setOffsetPosition(element, position)
+		local clamped = clampPosition(position, element.AbsoluteSize)
+		element.Position = UDim2.fromOffset(clamped.X, clamped.Y)
+	end
+
+	local function makeDraggable(handle, target, onTap)
+		local dragging = false
+		local dragInput = nil
+		local startPointer = Vector2.zero
+		local startPosition = Vector2.zero
+		local moved = false
+
+		connect(handle.InputBegan, function(input)
+			local inputType = input.UserInputType
+			if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragInput = input
+				startPointer = Vector2.new(input.Position.X, input.Position.Y)
+				startPosition = getOffsetPosition(target)
+				moved = false
+			end
+		end)
+
+		connect(UserInputService.InputChanged, function(input)
+			if not dragging or not dragInput then
+				return
+			end
+			local isMouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
+				and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			if isMouseMove or input == dragInput then
+				local delta = Vector2.new(input.Position.X, input.Position.Y) - startPointer
+				if delta.Magnitude > TAP_THRESHOLD then
+					moved = true
+				end
+				setOffsetPosition(target, startPosition + delta)
+			end
+		end)
+
+		connect(UserInputService.InputEnded, function(input)
+			if not dragging or not dragInput then
+				return
+			end
+			local isMouseEnd = input.UserInputType == Enum.UserInputType.MouseButton1
+				and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			if isMouseEnd or input == dragInput then
+				dragging = false
+				dragInput = nil
+				if not moved and onTap then
+					onTap()
+				end
+			end
+		end)
+	end
+
+	local function showMenu()
+		setOffsetPosition(mainFrame, getOffsetPosition(orb))
+		mainFrame.Visible = true
+		orb.Visible = false
+	end
+
+	local function showOrb()
+		setOffsetPosition(orb, getOffsetPosition(mainFrame))
+		orb.Visible = true
+		mainFrame.Visible = false
+	end
+
+	-- Nút aim nổi: kéo để đổi vị trí, chạm lần nữa để tắt aim.
+	local createAimButton = Instance.new("TextButton")
+	createAimButton.Size = UDim2.new(0.5, -18, 0, 28)
+	createAimButton.Position = UDim2.fromOffset(12, 212)
+	createAimButton.BackgroundColor3 = Color3.fromRGB(45, 105, 75)
+	createAimButton.Text = "TẠO NÚT AIM"
+	createAimButton.TextColor3 = Color3.new(1, 1, 1)
+	createAimButton.Font = Enum.Font.GothamBold
+	createAimButton.TextSize = 11
+	createAimButton.ZIndex = 12
+	createAimButton.Parent = mainFrame
+	Instance.new("UICorner", createAimButton).CornerRadius = UDim.new(0, 6)
+
+	local hideAimButton = Instance.new("TextButton")
+	hideAimButton.Size = UDim2.new(0.5, -18, 0, 28)
+	hideAimButton.Position = UDim2.new(0.5, 6, 0, 212)
+	hideAimButton.BackgroundColor3 = Color3.fromRGB(95, 65, 65)
+	hideAimButton.Text = "ẨN NÚT AIM"
+	hideAimButton.TextColor3 = Color3.new(1, 1, 1)
+	hideAimButton.Font = Enum.Font.GothamBold
+	hideAimButton.TextSize = 11
+	hideAimButton.ZIndex = 12
+	hideAimButton.Parent = mainFrame
+	Instance.new("UICorner", hideAimButton).CornerRadius = UDim.new(0, 6)
+
+	local aimTapButton = Instance.new("TextButton")
+	aimTapButton.Name = "FloatingAimToggle"
+	aimTapButton.Size = UDim2.fromOffset(58, 58)
+	aimTapButton.Position = UDim2.fromOffset(90, 330)
+	aimTapButton.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+	aimTapButton.Text = "AIM OFF"
+	aimTapButton.TextColor3 = Color3.new(1, 1, 1)
+	aimTapButton.Font = Enum.Font.GothamBold
+	aimTapButton.TextSize = 11
+	aimTapButton.Visible = false
+	aimTapButton.Active = true
+	aimTapButton.ZIndex = 20
+	aimTapButton.Parent = screenGui
+	Instance.new("UICorner", aimTapButton).CornerRadius = UDim.new(1, 0)
+	local aimTapStroke = Instance.new("UIStroke")
+	aimTapStroke.Thickness = 4
+	aimTapStroke.Parent = aimTapButton
+	local aimTapGradient = Instance.new("UIGradient")
+	aimTapGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+		ColorSequenceKeypoint.new(0.2, Color3.fromRGB(255, 220, 0)),
+		ColorSequenceKeypoint.new(0.4, Color3.fromRGB(0, 255, 80)),
+		ColorSequenceKeypoint.new(0.6, Color3.fromRGB(0, 220, 255)),
+		ColorSequenceKeypoint.new(0.8, Color3.fromRGB(120, 0, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 120)),
+	})
+	aimTapGradient.Parent = aimTapStroke
+
+	local function refreshAimTapButton()
+		aimTapButton.Text = aimEnabled and "AIM ON" or "AIM OFF"
+		aimTapButton.BackgroundColor3 = aimEnabled and Color3.fromRGB(0, 105, 65) or Color3.fromRGB(22, 24, 32)
+		aimToggleBtn.Text = aimEnabled and "Auto Aim: BẬT" or "Auto Aim: TẮT"
+		aimToggleBtn.BackgroundColor3 = aimEnabled and Color3.fromRGB(0, 165, 95) or Color3.fromRGB(55, 65, 85)
+	end
+
+	connect(createAimButton.Activated, function()
+		aimTapButton.Visible = true
+		statusLabel.Text = "Đã tạo nút AIM nổi — kéo để di chuyển, chạm để bật/tắt."
+	end)
+	connect(hideAimButton.Activated, function()
+		aimEnabled = false
+		aimTapButton.Visible = false
+		refreshAimTapButton()
+		statusLabel.Text = "Đã ẩn nút AIM nổi."
+	end)
+	makeDraggable(aimTapButton, aimTapButton, function()
+		aimEnabled = not aimEnabled
+		refreshAimTapButton()
+	end)
+
+	makeDraggable(titleBar, mainFrame, nil)
+	makeDraggable(orb, orb, function()
+		if orb.Visible then
+			showMenu()
+		end
+	end)
+
+	connect(minimizeButton.Activated, showOrb)
+
+	local function registerHumanoid(instance)
+		if instance:IsA("Humanoid") then
+			npcSet[instance] = true
+		end
+	end
+
+	local function unregisterHumanoid(instance)
+		if instance:IsA("Humanoid") then
+			npcSet[instance] = nil
+		end
+	end
+
+	for _, descendant in ipairs(workspace:GetDescendants()) do
+		registerHumanoid(descendant)
+	end
+	connect(workspace.DescendantAdded, registerHumanoid)
+	connect(workspace.DescendantRemoving, unregisterHumanoid)
+
+	local function getNpcHead(humanoid)
+		if not humanoid or not humanoid.Parent then
+			return nil
+		end
+		if not humanoid:IsDescendantOf(workspace) then
+			return nil
+		end
+		local model = humanoid.Parent
+		if not model:IsA("Model") then
+			return nil
+		end
+		if Players:GetPlayerFromCharacter(model) then
+			return nil
+		end
+		if humanoid.Health <= 0 then
+			return nil
+		end
+		local head = model:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			return head
+		end
+		return nil
+	end
+
+	local function findNearestNpc(fromPosition)
+		local bestHumanoid = nil
+		local bestDistance = math.huge
+		for humanoid in pairs(npcSet) do
+			local head = getNpcHead(humanoid)
+			if head then
+				local distance = (head.Position - fromPosition).Magnitude
+				if distance < bestDistance then
+					bestDistance = distance
+					bestHumanoid = humanoid
+				end
+			end
+		end
+		return bestHumanoid
+	end
+
+	local function getCharacterParts()
+		local character = player.Character
+		if not character then
+			return nil
+		end
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		local root = character:FindFirstChild("HumanoidRootPart")
+		if humanoid and root and humanoid.Health > 0 then
+			return humanoid, root
+		end
+		return nil
+	end
+
+	local function getRootToFeet(humanoid, root)
+		if humanoid.RigType == Enum.HumanoidRigType.R6 then
+			return 3
+		end
+		return humanoid.HipHeight + root.Size.Y / 2
+	end
+
+	local function setStatus(text)
+		statusLabel.Text = "Trạng thái: " .. text
+	end
+
+	local function stopFlying()
+		flying = false
+		targetHumanoid = nil
+		local humanoid = getCharacterParts()
+		if humanoid then
+			humanoid.PlatformStand = false
+		end
+		toggleButton.Text = "Bắt đầu bay"
+		toggleButton.BackgroundColor3 = Color3.fromRGB(60, 160, 90)
+		setStatus("đang tắt")
+	end
+
+	local function startFlying()
+		flying = true
+		targetHumanoid = nil
+		toggleButton.Text = "Dừng bay"
+		toggleButton.BackgroundColor3 = Color3.fromRGB(200, 120, 40)
+		setStatus("đang tìm NPC...")
+	end
+
+	connect(toggleButton.Activated, function()
+		if flying then
+			stopFlying()
+		else
+			startFlying()
+		end
+	end)
+
+	connect(heightBox.FocusLost, function()
+		local value = tonumber(heightBox.Text)
+		if value then
+			currentHeight = math.clamp(value, MIN_HEIGHT, MAX_HEIGHT)
+		end
+		heightBox.Text = tostring(currentHeight)
+	end)
+
+	connect(RunService.Heartbeat, function(deltaTime)
+		if not flying then
+			return
+		end
+		local humanoid, root = getCharacterParts()
+		if not humanoid then
+			setStatus("chờ nhân vật hồi sinh...")
+			return
+		end
+
+		if not humanoid.PlatformStand then
+			humanoid.PlatformStand = true
+		end
+
+		local head = getNpcHead(targetHumanoid)
+		if not head then
+			targetHumanoid = findNearestNpc(root.Position)
+			head = getNpcHead(targetHumanoid)
+			if not head then
+				setStatus("không có NPC nào, đang chờ...")
+				return
+			end
+		end
+
+		local headTop = head.Position + Vector3.new(0, head.Size.Y / 2, 0)
+		local goal = headTop + Vector3.new(0, currentHeight + getRootToFeet(humanoid, root), 0)
+		local offset = goal - root.Position
+		local step = FLY_SPEED * deltaTime
+		local newPosition
+		if offset.Magnitude <= step then
+			newPosition = goal
+		else
+			newPosition = root.Position + offset.Unit * step
+		end
+
+		root.CFrame = CFrame.new(newPosition) * root.CFrame.Rotation
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		setStatus("đang ở trên đầu " .. head.Parent.Name)
+	end)
+
+	connect(RunService.RenderStepped, function(deltaTime)
+		if orb.Visible then
+			orbGradient.Rotation = (orbGradient.Rotation + 180 * deltaTime) % 360
+		end
+	end)
+
+	connect(screenGui:GetPropertyChangedSignal("AbsoluteSize"), function()
+		setOffsetPosition(orb, getOffsetPosition(orb))
+		setOffsetPosition(mainFrame, getOffsetPosition(mainFrame))
+	end)
+
+	local function cleanup()
+		if destroyed then
+			return
+		end
+		destroyed = true
+		flying = false
+		targetHumanoid = nil
+		local humanoid = getCharacterParts()
+		if humanoid then
+			humanoid.PlatformStand = false
+		end
+		for _, conn in ipairs(connections) do
+			conn:Disconnect()
+		end
+		table.clear(connections)
+		table.clear(npcSet)
+		if screenGui.Parent then
+			screenGui:Destroy()
+		end
+	end
+
+	connect(closeButton.Activated, cleanup)
+	screenGui.Destroying:Connect(cleanup)
+
+	setOffsetPosition(orb, Vector2.new(16, 120))
+end
+
+do
+	-- PHẦN 2: Vòng tròn xanh rỗng (dấu chấm giữa, Lên/Xuống/Trái/Phải/Giữa, chỉnh bán kính) + Auto Aim ưu tiên gần nhất
+	local Players = game:GetService("Players")
+	local UserInputService = game:GetService("UserInputService")
+	local RunService = game:GetService("RunService")
+
+	local player = Players.LocalPlayer
+	local playerGui = player:WaitForChild("PlayerGui")
+
+	local GUI_NAME = "GreenFovAimMenu"
+	local MIN_FOV, MAX_FOV = 40, 360
+	local NUDGE_STEP = 16
+	local MIN_AIM_SPEED, MAX_AIM_SPEED = 0.05, 1.0
+	local TAP_THRESHOLD = 8
+	local ORB_SIZE = 52
+	local MENU_SIZE = Vector2.new(270, 310)
+
+	local oldGui = playerGui:FindFirstChild(GUI_NAME)
+	if oldGui then
+		oldGui:Destroy()
+	end
+
+	local connections = {}
+	local function connect(signal, callback)
+		local conn = signal:Connect(callback)
+		table.insert(connections, conn)
+		return conn
+	end
+
+	local fovEnabled = false
+	local aimEnabled = false
+	local fovRadius = 130
+	local aimSpeed = 0.25
+	local fovOffset = Vector2.zero
+	local npcSet = {}
+	local destroyed = false
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = GUI_NAME
+	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = 105
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.IgnoreGuiInset = true
+	screenGui.Parent = playerGui
+
+	local fovCircle = Instance.new("Frame")
+	fovCircle.Name = "GreenFovCircle"
+	fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+	fovCircle.Size = UDim2.fromOffset(fovRadius * 2, fovRadius * 2)
+	fovCircle.Position = UDim2.fromScale(0.5, 0.5)
+	fovCircle.BackgroundTransparency = 1
+	fovCircle.BorderSizePixel = 0
+	fovCircle.Visible = false
+	fovCircle.Active = false
+	fovCircle.ZIndex = 1
+	fovCircle.Parent = screenGui
+	Instance.new("UICorner", fovCircle).CornerRadius = UDim.new(1, 0)
+
+	local fovStroke = Instance.new("UIStroke")
+	fovStroke.Color = Color3.fromRGB(0, 255, 110)
+	fovStroke.Thickness = 2
+	fovStroke.Transparency = 0
+	fovStroke.Parent = fovCircle
+
+	local fovCenterDot = Instance.new("Frame")
+	fovCenterDot.Name = "CenterDot"
+	fovCenterDot.AnchorPoint = Vector2.new(0.5, 0.5)
+	fovCenterDot.Position = UDim2.fromScale(0.5, 0.5)
+	fovCenterDot.Size = UDim2.fromOffset(6, 6)
+	fovCenterDot.BackgroundColor3 = Color3.fromRGB(0, 255, 110)
+	fovCenterDot.BorderSizePixel = 0
+	fovCenterDot.ZIndex = 2
+	fovCenterDot.Parent = fovCircle
+	Instance.new("UICorner", fovCenterDot).CornerRadius = UDim.new(1, 0)
+
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
+	mainFrame.Size = UDim2.fromOffset(MENU_SIZE.X, MENU_SIZE.Y)
+	mainFrame.Position = UDim2.fromOffset(16, 200)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(24, 28, 36)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Active = true
+	mainFrame.Visible = false
+	mainFrame.ZIndex = 10
+	mainFrame.Parent = screenGui
+	Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+
+	local titleBar = Instance.new("Frame")
+	titleBar.Size = UDim2.new(1, 0, 0, 34)
+	titleBar.BackgroundColor3 = Color3.fromRGB(38, 52, 64)
+	titleBar.BorderSizePixel = 0
+	titleBar.Active = true
+	titleBar.ZIndex = 11
+	titleBar.Parent = mainFrame
+	Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 10)
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -76, 1, 0)
+	titleLabel.Position = UDim2.fromOffset(10, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = "FOV + Auto Aim"
+	titleLabel.TextColor3 = Color3.new(1, 1, 1)
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 14
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.ZIndex = 12
+	titleLabel.Parent = titleBar
+
+	local function makeTitleBtn(text, xOffset, color)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.fromOffset(26, 26)
+		b.Position = UDim2.new(1, xOffset, 0, 4)
+		b.BackgroundColor3 = color
+		b.Text = text
+		b.TextColor3 = Color3.new(1, 1, 1)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 15
+		b.ZIndex = 12
+		b.Parent = titleBar
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		return b
+	end
+
+	local minimizeBtn = makeTitleBtn("-", -62, Color3.fromRGB(85, 95, 115))
+	local closeBtn = makeTitleBtn("X", -32, Color3.fromRGB(200, 60, 60))
+
+	local fovToggleBtn = Instance.new("TextButton")
+	fovToggleBtn.Size = UDim2.new(0.5, -16, 0, 32)
+	fovToggleBtn.Position = UDim2.fromOffset(12, 44)
+	fovToggleBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
+	fovToggleBtn.Text = "Vòng xanh: TẮT"
+	fovToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+	fovToggleBtn.Font = Enum.Font.GothamBold
+	fovToggleBtn.TextSize = 12
+	fovToggleBtn.ZIndex = 11
+	fovToggleBtn.Parent = mainFrame
+	Instance.new("UICorner", fovToggleBtn).CornerRadius = UDim.new(0, 7)
+
+	local aimToggleBtn = Instance.new("TextButton")
+	aimToggleBtn.Size = UDim2.new(0.5, -16, 0, 32)
+	aimToggleBtn.Position = UDim2.new(0.5, 4, 0, 44)
+	aimToggleBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
+	aimToggleBtn.Text = "Auto Aim: TẮT"
+	aimToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+	aimToggleBtn.Font = Enum.Font.GothamBold
+	aimToggleBtn.TextSize = 12
+	aimToggleBtn.ZIndex = 11
+	aimToggleBtn.Parent = mainFrame
+	Instance.new("UICorner", aimToggleBtn).CornerRadius = UDim.new(0, 7)
+
+	local dpadFrame = Instance.new("Frame")
+	dpadFrame.Size = UDim2.new(1, -24, 0, 30)
+	dpadFrame.Position = UDim2.fromOffset(12, 84)
+	dpadFrame.BackgroundTransparency = 1
+	dpadFrame.ZIndex = 11
+	dpadFrame.Parent = mainFrame
+
+	local function makeNudgeBtn(text, scaleX, widthOffset, xOffset)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(scaleX, widthOffset, 1, 0)
+		b.Position = UDim2.new(0, xOffset, 0, 0)
+		b.BackgroundColor3 = Color3.fromRGB(48, 52, 68)
+		b.Text = text
+		b.TextColor3 = Color3.new(1, 1, 1)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 11
+		b.ZIndex = 12
+		b.Parent = dpadFrame
+		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+		return b
+	end
+
+	local btnUp = makeNudgeBtn("Lên", 0.2, -4, 0)
+	local btnDown = makeNudgeBtn("Xuống", 0.2, -4, 50)
+	local btnLeft = makeNudgeBtn("Trái", 0.2, -4, 100)
+	local btnRight = makeNudgeBtn("Phải", 0.2, -4, 150)
+	local btnCenter = makeNudgeBtn("Giữa", 0.2, 0, 200)
+
+	local fovSizeLabel = Instance.new("TextLabel")
+	fovSizeLabel.Size = UDim2.new(0, 155, 0, 26)
+	fovSizeLabel.Position = UDim2.fromOffset(12, 124)
+	fovSizeLabel.BackgroundTransparency = 1
+	fovSizeLabel.Text = "Bán kính (40-360):"
+	fovSizeLabel.TextColor3 = Color3.fromRGB(220, 225, 235)
+	fovSizeLabel.Font = Enum.Font.Gotham
+	fovSizeLabel.TextSize = 12
+	fovSizeLabel.TextXAlignment = Enum.TextXAlignment.Left
+	fovSizeLabel.ZIndex = 11
+	fovSizeLabel.Parent = mainFrame
+
+	local fovSizeBox = Instance.new("TextBox")
+	fovSizeBox.Size = UDim2.fromOffset(72, 26)
+	fovSizeBox.Position = UDim2.new(1, -84, 0, 124)
+	fovSizeBox.BackgroundColor3 = Color3.fromRGB(50, 54, 68)
+	fovSizeBox.Text = tostring(fovRadius)
+	fovSizeBox.TextColor3 = Color3.new(1, 1, 1)
+	fovSizeBox.Font = Enum.Font.GothamBold
+	fovSizeBox.TextSize = 13
+	fovSizeBox.ClearTextOnFocus = false
+	fovSizeBox.ZIndex = 11
+	fovSizeBox.Parent = mainFrame
+	Instance.new("UICorner", fovSizeBox).CornerRadius = UDim.new(0, 6)
+
+	local aimSpeedLabel = Instance.new("TextLabel")
+	aimSpeedLabel.Size = UDim2.new(0, 155, 0, 26)
+	aimSpeedLabel.Position = UDim2.fromOffset(12, 156)
+	aimSpeedLabel.BackgroundTransparency = 1
+	aimSpeedLabel.Text = "Tốc độ lia (0.05-1):"
+	aimSpeedLabel.TextColor3 = Color3.fromRGB(220, 225, 235)
+	aimSpeedLabel.Font = Enum.Font.Gotham
+	aimSpeedLabel.TextSize = 12
+	aimSpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
+	aimSpeedLabel.ZIndex = 11
+	aimSpeedLabel.Parent = mainFrame
+
+	local aimSpeedBox = Instance.new("TextBox")
+	aimSpeedBox.Size = UDim2.fromOffset(72, 26)
+	aimSpeedBox.Position = UDim2.new(1, -84, 0, 156)
+	aimSpeedBox.BackgroundColor3 = Color3.fromRGB(50, 54, 68)
+	aimSpeedBox.Text = tostring(aimSpeed)
+	aimSpeedBox.TextColor3 = Color3.new(1, 1, 1)
+	aimSpeedBox.Font = Enum.Font.GothamBold
+	aimSpeedBox.TextSize = 13
+	aimSpeedBox.ClearTextOnFocus = false
+	aimSpeedBox.ZIndex = 11
+	aimSpeedBox.Parent = mainFrame
+	Instance.new("UICorner", aimSpeedBox).CornerRadius = UDim.new(0, 6)
+
+	local sliderTrack = Instance.new("TextButton")
+	sliderTrack.Size = UDim2.new(1, -24, 0, 12)
+	sliderTrack.Position = UDim2.fromOffset(12, 192)
+	sliderTrack.BackgroundColor3 = Color3.fromRGB(55, 60, 76)
+	sliderTrack.Text = ""
+	sliderTrack.AutoButtonColor = false
+	sliderTrack.ZIndex = 11
+	sliderTrack.Parent = mainFrame
+	Instance.new("UICorner", sliderTrack).CornerRadius = UDim.new(1, 0)
+
+	local sliderFill = Instance.new("Frame")
+	sliderFill.Size = UDim2.new((aimSpeed - MIN_AIM_SPEED) / (MAX_AIM_SPEED - MIN_AIM_SPEED), 0, 1, 0)
+	sliderFill.BackgroundColor3 = Color3.fromRGB(0, 220, 120)
+	sliderFill.BorderSizePixel = 0
+	sliderFill.ZIndex = 12
+	sliderFill.Parent = sliderTrack
+	Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -24, 0, 42)
+	statusLabel.Position = UDim2.fromOffset(12, 252)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Text = "Trạng thái: đang tắt"
+	statusLabel.TextColor3 = Color3.fromRGB(160, 255, 195)
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 12
+	statusLabel.TextWrapped = true
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.ZIndex = 11
+	statusLabel.Parent = mainFrame
+
+	local orb = Instance.new("TextButton")
+	orb.Name = "FovOrb"
+	orb.Size = UDim2.fromOffset(ORB_SIZE, ORB_SIZE)
+	orb.Position = UDim2.fromOffset(16, 200)
+	orb.BackgroundColor3 = Color3.fromRGB(16, 36, 28)
+	orb.Text = "AIM"
+	orb.TextColor3 = Color3.fromRGB(0, 255, 120)
+	orb.Font = Enum.Font.GothamBold
+	orb.TextSize = 13
+	orb.Active = true
+	orb.ZIndex = 15
+	orb.Parent = screenGui
+	Instance.new("UICorner", orb).CornerRadius = UDim.new(1, 0)
+
+	local orbStroke = Instance.new("UIStroke")
+	orbStroke.Thickness = 3
+	orbStroke.Color = Color3.fromRGB(0, 255, 110)
+	orbStroke.Parent = orb
+	local orbGradient = Instance.new("UIGradient")
+	orbGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+		ColorSequenceKeypoint.new(0.2, Color3.fromRGB(255, 220, 0)),
+		ColorSequenceKeypoint.new(0.4, Color3.fromRGB(0, 255, 80)),
+		ColorSequenceKeypoint.new(0.6, Color3.fromRGB(0, 220, 255)),
+		ColorSequenceKeypoint.new(0.8, Color3.fromRGB(120, 0, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 120)),
+	})
+	orbGradient.Parent = orbStroke
+
+	local function getScreenSize()
+		local size = screenGui.AbsoluteSize
+		if size.X <= 0 or size.Y <= 0 then
+			local camera = workspace.CurrentCamera
+			size = camera and camera.ViewportSize or Vector2.new(800, 600)
+		end
+		return size
+	end
+
+	local function clampPosition(position, elementSize)
+		local screenSize = getScreenSize()
+		local maxX = math.max(screenSize.X - elementSize.X, 0)
+		local maxY = math.max(screenSize.Y - elementSize.Y, 0)
+		return Vector2.new(math.clamp(position.X, 0, maxX), math.clamp(position.Y, 0, maxY))
+	end
+
+	local function getOffsetPosition(element)
+		return Vector2.new(element.Position.X.Offset, element.Position.Y.Offset)
+	end
+
+	local function setOffsetPosition(element, position)
+		local clamped = clampPosition(position, element.AbsoluteSize)
+		element.Position = UDim2.fromOffset(clamped.X, clamped.Y)
+	end
+
+	local function updateFovVisual()
+		local screenSize = getScreenSize()
+		fovCircle.Size = UDim2.fromOffset(fovRadius * 2, fovRadius * 2)
+		fovCircle.Position = UDim2.fromOffset(screenSize.X * 0.5 + fovOffset.X, screenSize.Y * 0.5 + fovOffset.Y)
+		fovCircle.Visible = fovEnabled
+	end
+
+	local function nudgeFov(dx, dy)
+		local screenSize = getScreenSize()
+		fovOffset = Vector2.new(
+			math.clamp(fovOffset.X + dx, -screenSize.X * 0.45, screenSize.X * 0.45),
+			math.clamp(fovOffset.Y + dy, -screenSize.Y * 0.45, screenSize.Y * 0.45)
+		)
+		updateFovVisual()
+	end
+
+	local function setAimSpeed(val)
+		aimSpeed = math.clamp(val, MIN_AIM_SPEED, MAX_AIM_SPEED)
+		aimSpeed = math.floor(aimSpeed * 100 + 0.5) / 100
+		aimSpeedBox.Text = tostring(aimSpeed)
+		sliderFill.Size = UDim2.new((aimSpeed - MIN_AIM_SPEED) / (MAX_AIM_SPEED - MIN_AIM_SPEED), 0, 1, 0)
+	end
+
+	local function makeDraggable(handle, target, onTap)
+		local dragging = false
+		local dragInput = nil
+		local startPointer = Vector2.zero
+		local startPosition = Vector2.zero
+		local moved = false
+
+		connect(handle.InputBegan, function(input)
+			local inputType = input.UserInputType
+			if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragInput = input
+				startPointer = Vector2.new(input.Position.X, input.Position.Y)
+				startPosition = getOffsetPosition(target)
+				moved = false
+			end
+		end)
+
+		connect(UserInputService.InputChanged, function(input)
+			if not dragging or not dragInput then
+				return
+			end
+			local isMouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
+				and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			if isMouseMove or input == dragInput then
+				local delta = Vector2.new(input.Position.X, input.Position.Y) - startPointer
+				if delta.Magnitude > TAP_THRESHOLD then
+					moved = true
+				end
+				setOffsetPosition(target, startPosition + delta)
+			end
+		end)
+
+		connect(UserInputService.InputEnded, function(input)
+			if not dragging or not dragInput then
+				return
+			end
+			local isMouseEnd = input.UserInputType == Enum.UserInputType.MouseButton1
+				and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+			if isMouseEnd or input == dragInput then
+				dragging = false
+				dragInput = nil
+				if not moved and onTap then
+					onTap()
+				end
+			end
+		end)
+	end
+
+	makeDraggable(titleBar, mainFrame, nil)
+	makeDraggable(orb, orb, function()
+		if orb.Visible then
+			setOffsetPosition(mainFrame, getOffsetPosition(orb))
+			mainFrame.Visible = true
+			orb.Visible = false
+		end
+	end)
+
+	connect(minimizeBtn.Activated, function()
+		setOffsetPosition(orb, getOffsetPosition(mainFrame))
+		orb.Visible = true
+		mainFrame.Visible = false
+	end)
+
+	connect(fovToggleBtn.Activated, function()
+		fovEnabled = not fovEnabled
+		fovToggleBtn.Text = fovEnabled and "Vòng xanh: BẬT" or "Vòng xanh: TẮT"
+		fovToggleBtn.BackgroundColor3 = fovEnabled and Color3.fromRGB(0, 165, 95) or Color3.fromRGB(55, 65, 85)
+		updateFovVisual()
+	end)
+
+	connect(aimToggleBtn.Activated, function()
+		aimEnabled = not aimEnabled
+		refreshAimTapButton()
+	end)
+
+	connect(btnUp.Activated, function() nudgeFov(0, -NUDGE_STEP) end)
+	connect(btnDown.Activated, function() nudgeFov(0, NUDGE_STEP) end)
+	connect(btnLeft.Activated, function() nudgeFov(-NUDGE_STEP, 0) end)
+	connect(btnRight.Activated, function() nudgeFov(NUDGE_STEP, 0) end)
+	connect(btnCenter.Activated, function()
+		fovOffset = Vector2.zero
+		updateFovVisual()
+	end)
+
+	connect(fovSizeBox.FocusLost, function()
+		local value = tonumber(fovSizeBox.Text)
+		if value then
+			fovRadius = math.clamp(value, MIN_FOV, MAX_FOV)
+		end
+		fovSizeBox.Text = tostring(fovRadius)
+		updateFovVisual()
+	end)
+
+	connect(aimSpeedBox.FocusLost, function()
+		local value = tonumber(aimSpeedBox.Text)
+		if value then
+			setAimSpeed(value)
+		else
+			aimSpeedBox.Text = tostring(aimSpeed)
+		end
+	end)
+
+	local slidingAim = false
+	connect(sliderTrack.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			slidingAim = true
+			local rel = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / math.max(sliderTrack.AbsoluteSize.X, 1), 0, 1)
+			setAimSpeed(MIN_AIM_SPEED + (MAX_AIM_SPEED - MIN_AIM_SPEED) * rel)
+		end
+	end)
+
+	connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			slidingAim = false
+		end
+	end)
+
+	connect(UserInputService.InputChanged, function(input)
+		if slidingAim and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local rel = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / math.max(sliderTrack.AbsoluteSize.X, 1), 0, 1)
+			setAimSpeed(MIN_AIM_SPEED + (MAX_AIM_SPEED - MIN_AIM_SPEED) * rel)
+		end
+	end)
+
+	local function registerHumanoid(instance)
+		if instance:IsA("Humanoid") then
+			npcSet[instance] = true
+		end
+	end
+
+	local function unregisterHumanoid(instance)
+		if instance:IsA("Humanoid") then
+			npcSet[instance] = nil
+		end
+	end
+
+	for _, descendant in ipairs(workspace:GetDescendants()) do
+		registerHumanoid(descendant)
+	end
+	connect(workspace.DescendantAdded, registerHumanoid)
+	connect(workspace.DescendantRemoving, unregisterHumanoid)
+
+	local function getNpcHead(humanoid)
+		if not humanoid or not humanoid.Parent or not humanoid:IsDescendantOf(workspace) then
+			return nil
+		end
+		local model = humanoid.Parent
+		if not model:IsA("Model") or Players:GetPlayerFromCharacter(model) or humanoid.Health <= 0 then
+			return nil
+		end
+		local head = model:FindFirstChild("Head")
+		return (head and head:IsA("BasePart")) and head or nil
+	end
+
+	local function findBestTargetInCircle()
+		local camera = workspace.CurrentCamera
+		if not camera then
+			return nil
+		end
+
+		local screenSize = getScreenSize()
+		local center = Vector2.new(screenSize.X * 0.5 + fovOffset.X, screenSize.Y * 0.5 + fovOffset.Y)
+		local myChar = player.Character
+		local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChild("Head"))
+		local myPos = myRoot and myRoot.Position or camera.CFrame.Position
+
+		local candidates = {}
+
+		for humanoid in pairs(npcSet) do
+			local head = getNpcHead(humanoid)
+			if head then
+				local sp, onScreen = camera:WorldToViewportPoint(head.Position)
+				if onScreen and sp.Z > 0 and (Vector2.new(sp.X, sp.Y) - center).Magnitude <= fovRadius then
+					local anchor = humanoid.Parent:FindFirstChild("HumanoidRootPart") or head
+					table.insert(candidates, {
+						head = head,
+						worldDist = (anchor.Position - myPos).Magnitude,
+						name = humanoid.Parent.Name
+					})
+				end
+			end
+		end
+
+		for _, otherPlayer in ipairs(Players:GetPlayers()) do
+			if otherPlayer ~= player then
+				local char = otherPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				local head = char and char:FindFirstChild("Head")
+				if hum and hum.Health > 0 and head and head:IsA("BasePart") then
+					local sp, onScreen = camera:WorldToViewportPoint(head.Position)
+					if onScreen and sp.Z > 0 and (Vector2.new(sp.X, sp.Y) - center).Magnitude <= fovRadius then
+						local anchor = char:FindFirstChild("HumanoidRootPart") or head
+						table.insert(candidates, {
+							head = head,
+							worldDist = (anchor.Position - myPos).Magnitude,
+							name = otherPlayer.Name
+						})
+					end
+				end
+			end
+		end
+
+		if #candidates == 0 then
+			return nil
+		end
+
+		table.sort(candidates, function(a, b)
+			return a.worldDist < b.worldDist
+		end)
+
+		return candidates[1]
+	end
+
+	connect(RunService.RenderStepped, function()
+		if not aimEnabled then
+			return
+		end
+		local camera = workspace.CurrentCamera
+		local target = findBestTargetInCircle()
+		if target and camera then
+			local lookCF = CFrame.lookAt(camera.CFrame.Position, target.head.Position)
+			camera.CFrame = camera.CFrame:Lerp(lookCF, math.clamp(aimSpeed, MIN_AIM_SPEED, MAX_AIM_SPEED))
+			statusLabel.Text = "Aim -> " .. target.name .. " (" .. math.floor(target.worldDist) .. "m)"
+		else
+			statusLabel.Text = "Auto Aim: chờ mục tiêu trong vòng"
+		end
+	end)
+
+	connect(screenGui:GetPropertyChangedSignal("AbsoluteSize"), function()
+		setOffsetPosition(orb, getOffsetPosition(orb))
+		setOffsetPosition(mainFrame, getOffsetPosition(mainFrame))
+		updateFovVisual()
+	end)
+
+	local function cleanup()
+		if destroyed then
+			return
+		end
+		destroyed = true
+		aimEnabled = false
+		for _, conn in ipairs(connections) do
+			conn:Disconnect()
+		end
+		table.clear(connections)
+		table.clear(npcSet)
+		if screenGui.Parent then
+			screenGui:Destroy()
+		end
+	end
+
+	connect(closeBtn.Activated, cleanup)
+	screenGui.Destroying:Connect(cleanup)
+
+	setOffsetPosition(orb, Vector2.new(16, 200))
+	updateFovVisual()
+end
