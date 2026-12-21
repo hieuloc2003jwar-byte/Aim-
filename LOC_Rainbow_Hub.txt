@@ -1,0 +1,830 @@
+-- LOC RAINBOW HUB (gộp): Bay lên đầu NPC + Vòng tròn aim + Auto Aim + Đổi NPC
+-- LocalScript (client). Dùng trong executor hoặc StarterPlayerScripts.
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local GUI_NAME = "LocRainbowHub"
+local OLD_NAMES = { "NpcFlyMenu", "GreenFovAimMenu", GUI_NAME }
+
+local MIN_HEIGHT, MAX_HEIGHT = 1, 8
+local FLY_SPEED = 120
+local NUDGE_STEP = 16
+local MIN_FOV, MAX_FOV = 40, 360
+local MIN_AIM_SPEED, MAX_AIM_SPEED = 0.05, 1.0
+local TAP_THRESHOLD = 8
+local ORB_SIZE = 56
+local MENU_SIZE = Vector2.new(280, 392)
+local ORB_START = Vector2.new(16, 120)
+
+-- Xóa GUI cũ (kể cả của 2 script cũ) để không bị trùng
+for _, name in ipairs(OLD_NAMES) do
+	local old = playerGui:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+end
+
+local RAINBOW = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+	ColorSequenceKeypoint.new(0.2, Color3.fromRGB(255, 220, 0)),
+	ColorSequenceKeypoint.new(0.4, Color3.fromRGB(0, 255, 80)),
+	ColorSequenceKeypoint.new(0.6, Color3.fromRGB(0, 220, 255)),
+	ColorSequenceKeypoint.new(0.8, Color3.fromRGB(120, 0, 255)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+})
+
+local connections = {}
+local function connect(signal, callback)
+	local conn = signal:Connect(callback)
+	table.insert(connections, conn)
+	return conn
+end
+
+-- ===== Trạng thái =====
+local flying = false
+local targetHumanoid = nil
+local currentHeight = 3
+local fovEnabled = false
+local aimEnabled = false
+local aimLocked = true
+local aimButtonCreated = false
+local fovRadius = 130
+local aimSpeed = 0.25
+local fovOffset = Vector2.zero
+local npcSet = {}
+local destroyed = false
+
+-- ===== Hàm tạo UI nhỏ =====
+local function corner(parent, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = radius or UDim.new(0, 6)
+	c.Parent = parent
+	return c
+end
+
+local function newButton(parent, text, size, pos, color, textSize)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = pos
+	b.BackgroundColor3 = color
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = textSize or 12
+	b.ZIndex = 12
+	b.Parent = parent
+	corner(b, UDim.new(0, 7))
+	return b
+end
+
+local function newLabel(parent, text, size, pos, textSize)
+	local l = Instance.new("TextLabel")
+	l.Size = size
+	l.Position = pos
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = Color3.fromRGB(220, 225, 235)
+	l.Font = Enum.Font.Gotham
+	l.TextSize = textSize or 12
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.ZIndex = 11
+	l.Parent = parent
+	return l
+end
+
+local function newBox(parent, text, size, pos)
+	local t = Instance.new("TextBox")
+	t.Size = size
+	t.Position = pos
+	t.BackgroundColor3 = Color3.fromRGB(50, 54, 68)
+	t.Text = text
+	t.TextColor3 = Color3.new(1, 1, 1)
+	t.Font = Enum.Font.GothamBold
+	t.TextSize = 13
+	t.ClearTextOnFocus = false
+	t.ZIndex = 11
+	t.Parent = parent
+	corner(t)
+	return t
+end
+
+-- ===== GUI =====
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 100
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+-- Vòng tròn xanh rỗng + dấu chấm giữa
+local fovCircle = Instance.new("Frame")
+fovCircle.Name = "FovCircle"
+fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+fovCircle.BackgroundTransparency = 1
+fovCircle.BorderSizePixel = 0
+fovCircle.Visible = false
+fovCircle.ZIndex = 1
+fovCircle.Parent = screenGui
+corner(fovCircle, UDim.new(1, 0))
+
+local fovStroke = Instance.new("UIStroke")
+fovStroke.Color = Color3.fromRGB(0, 255, 110)
+fovStroke.Thickness = 2
+fovStroke.Parent = fovCircle
+
+local fovDot = Instance.new("Frame")
+fovDot.AnchorPoint = Vector2.new(0.5, 0.5)
+fovDot.Position = UDim2.fromScale(0.5, 0.5)
+fovDot.Size = UDim2.fromOffset(6, 6)
+fovDot.BackgroundColor3 = Color3.fromRGB(0, 255, 110)
+fovDot.BorderSizePixel = 0
+fovDot.ZIndex = 2
+fovDot.Parent = fovCircle
+corner(fovDot, UDim.new(1, 0))
+
+-- Menu chính
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.fromOffset(MENU_SIZE.X, MENU_SIZE.Y)
+mainFrame.Position = UDim2.fromOffset(ORB_START.X, ORB_START.Y)
+mainFrame.BackgroundColor3 = Color3.fromRGB(24, 28, 36)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Visible = false
+mainFrame.ZIndex = 10
+mainFrame.Parent = screenGui
+corner(mainFrame, UDim.new(0, 10))
+
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, 0, 0, 34)
+titleBar.BackgroundColor3 = Color3.fromRGB(38, 52, 64)
+titleBar.BorderSizePixel = 0
+titleBar.Active = true
+titleBar.ZIndex = 11
+titleBar.Parent = mainFrame
+corner(titleBar, UDim.new(0, 10))
+
+local titleLabel = newLabel(titleBar, "LOC Rainbow Hub", UDim2.new(1, -76, 1, 0), UDim2.fromOffset(10, 0), 14)
+titleLabel.TextColor3 = Color3.new(1, 1, 1)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.ZIndex = 12
+
+local minimizeBtn = newButton(titleBar, "-", UDim2.fromOffset(26, 26), UDim2.new(1, -62, 0, 4), Color3.fromRGB(85, 95, 115), 15)
+local closeBtn = newButton(titleBar, "X", UDim2.fromOffset(26, 26), UDim2.new(1, -32, 0, 4), Color3.fromRGB(200, 60, 60), 15)
+
+-- ----- Phần BAY -----
+newLabel(mainFrame, "Độ cao (1-8 stud):", UDim2.new(0, 150, 0, 26), UDim2.fromOffset(12, 42), 12)
+local heightBox = newBox(mainFrame, tostring(currentHeight), UDim2.fromOffset(70, 26), UDim2.new(1, -82, 0, 42))
+heightBox.PlaceholderText = "1-8"
+
+local flyToggleBtn = newButton(mainFrame, "Bắt đầu bay", UDim2.new(0.5, -16, 0, 36), UDim2.fromOffset(12, 76), Color3.fromRGB(60, 160, 90), 13)
+local switchNpcBtn = newButton(mainFrame, "Đổi NPC", UDim2.new(0.5, -16, 0, 36), UDim2.new(0.5, 4, 0, 76), Color3.fromRGB(70, 100, 160), 13)
+
+local flyStatusLabel = newLabel(mainFrame, "Trạng thái bay: đang tắt", UDim2.new(1, -24, 0, 30), UDim2.fromOffset(12, 116), 12)
+flyStatusLabel.TextWrapped = true
+
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -24, 0, 1)
+divider.Position = UDim2.fromOffset(12, 150)
+divider.BackgroundColor3 = Color3.fromRGB(70, 75, 95)
+divider.BorderSizePixel = 0
+divider.ZIndex = 11
+divider.Parent = mainFrame
+
+-- ----- Phần AIM -----
+local fovToggleBtn = newButton(mainFrame, "Vòng xanh: TẮT", UDim2.new(0.5, -16, 0, 30), UDim2.fromOffset(12, 160), Color3.fromRGB(55, 65, 85), 11)
+local aimToggleBtn = newButton(mainFrame, "Auto Aim: TẮT", UDim2.new(0.5, -16, 0, 30), UDim2.new(0.5, 4, 0, 160), Color3.fromRGB(55, 65, 85), 11)
+
+local dpadFrame = Instance.new("Frame")
+dpadFrame.Size = UDim2.new(1, -24, 0, 28)
+dpadFrame.Position = UDim2.fromOffset(12, 198)
+dpadFrame.BackgroundTransparency = 1
+dpadFrame.ZIndex = 11
+dpadFrame.Parent = mainFrame
+
+local function makeNudge(text, scaleX)
+	return newButton(dpadFrame, text, UDim2.new(0.2, -4, 1, 0), UDim2.new(scaleX, 0, 0, 0), Color3.fromRGB(48, 52, 68), 11)
+end
+local btnUp = makeNudge("Lên", 0)
+local btnDown = makeNudge("Xuống", 0.2)
+local btnLeft = makeNudge("Trái", 0.4)
+local btnRight = makeNudge("Phải", 0.6)
+local btnCenter = makeNudge("Giữa", 0.8)
+
+newLabel(mainFrame, "Bán kính (40-360):", UDim2.new(0, 155, 0, 26), UDim2.fromOffset(12, 234), 12)
+local fovSizeBox = newBox(mainFrame, tostring(fovRadius), UDim2.fromOffset(72, 26), UDim2.new(1, -84, 0, 232))
+
+newLabel(mainFrame, "Tốc độ lia (0.05-1):", UDim2.new(0, 155, 0, 26), UDim2.fromOffset(12, 266), 12)
+local aimSpeedBox = newBox(mainFrame, tostring(aimSpeed), UDim2.fromOffset(72, 26), UDim2.new(1, -84, 0, 264))
+
+local sliderTrack = Instance.new("TextButton")
+sliderTrack.Size = UDim2.new(1, -24, 0, 12)
+sliderTrack.Position = UDim2.fromOffset(12, 300)
+sliderTrack.BackgroundColor3 = Color3.fromRGB(55, 60, 76)
+sliderTrack.Text = ""
+sliderTrack.AutoButtonColor = false
+sliderTrack.ZIndex = 11
+sliderTrack.Parent = mainFrame
+corner(sliderTrack, UDim.new(1, 0))
+
+local sliderFill = Instance.new("Frame")
+sliderFill.BackgroundColor3 = Color3.fromRGB(0, 220, 120)
+sliderFill.BorderSizePixel = 0
+sliderFill.ZIndex = 12
+sliderFill.Parent = sliderTrack
+corner(sliderFill, UDim.new(1, 0))
+
+local aimStatusLabel = newLabel(mainFrame, "Aim: đang tắt", UDim2.new(1, -24, 0, 30), UDim2.fromOffset(12, 318), 12)
+aimStatusLabel.TextWrapped = true
+aimStatusLabel.TextColor3 = Color3.fromRGB(160, 255, 195)
+
+local createAimBtn = newButton(mainFrame, "TẠO AIM", UDim2.new(0.34, -10, 0, 28), UDim2.fromOffset(12, 354), Color3.fromRGB(45, 105, 75), 10)
+local hideAimBtn = newButton(mainFrame, "ẨN AIM", UDim2.new(0.30, -8, 0, 28), UDim2.new(0.34, 5, 0, 354), Color3.fromRGB(95, 65, 65), 10)
+local lockAimBtn = newButton(mainFrame, "KHÓA: BẬT", UDim2.new(0.36, -14, 0, 28), UDim2.new(0.64, 2, 0, 354), Color3.fromRGB(65, 85, 125), 10)
+
+-- ----- Quả cầu thu gọn (1 quả duy nhất) -----
+local orb = Instance.new("TextButton")
+orb.Name = "LocOrb"
+orb.Size = UDim2.fromOffset(ORB_SIZE, ORB_SIZE)
+orb.Position = UDim2.fromOffset(ORB_START.X, ORB_START.Y)
+orb.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+orb.Text = "NPC"
+orb.TextColor3 = Color3.new(1, 1, 1)
+orb.Font = Enum.Font.GothamBold
+orb.TextSize = 14
+orb.AutoButtonColor = false
+orb.ZIndex = 15
+orb.Parent = screenGui
+corner(orb, UDim.new(1, 0))
+
+local orbStroke = Instance.new("UIStroke")
+orbStroke.Thickness = 4
+orbStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+orbStroke.Color = Color3.new(1, 1, 1)
+orbStroke.Parent = orb
+
+local orbGradient = Instance.new("UIGradient")
+orbGradient.Color = RAINBOW
+orbGradient.Parent = orbStroke
+
+-- ----- Nút AIM nổi (hiện sau khi bấm TẠO AIM) -----
+local aimTapButton = Instance.new("TextButton")
+aimTapButton.Name = "FloatingAimToggle"
+aimTapButton.Size = UDim2.fromOffset(60, 60)
+aimTapButton.Position = UDim2.fromOffset(90, 330)
+aimTapButton.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+aimTapButton.Text = "AIM OFF"
+aimTapButton.TextColor3 = Color3.new(1, 1, 1)
+aimTapButton.Font = Enum.Font.GothamBold
+aimTapButton.TextSize = 11
+aimTapButton.AutoButtonColor = false
+aimTapButton.Visible = false
+aimTapButton.ZIndex = 15
+aimTapButton.Parent = screenGui
+corner(aimTapButton, UDim.new(1, 0))
+
+local aimTapStroke = Instance.new("UIStroke")
+aimTapStroke.Thickness = 4
+aimTapStroke.Parent = aimTapButton
+
+local aimTapGradient = Instance.new("UIGradient")
+aimTapGradient.Color = RAINBOW
+aimTapGradient.Parent = aimTapStroke
+
+-- ===== Hàm vị trí =====
+local function getScreenSize()
+	local size = screenGui.AbsoluteSize
+	if size.X <= 0 or size.Y <= 0 then
+		local camera = workspace.CurrentCamera
+		size = camera and camera.ViewportSize or Vector2.new(800, 600)
+	end
+	return size
+end
+
+local function clampPosition(position, elementSize)
+	local screenSize = getScreenSize()
+	local maxX = math.max(screenSize.X - elementSize.X, 0)
+	local maxY = math.max(screenSize.Y - elementSize.Y, 0)
+	return Vector2.new(math.clamp(position.X, 0, maxX), math.clamp(position.Y, 0, maxY))
+end
+
+local function getOffsetPosition(element)
+	return Vector2.new(element.Position.X.Offset, element.Position.Y.Offset)
+end
+
+local function setOffsetPosition(element, position)
+	local clamped = clampPosition(position, element.AbsoluteSize)
+	element.Position = UDim2.fromOffset(clamped.X, clamped.Y)
+end
+
+-- ===== Kéo thả (canDrag: nếu trả về false thì không kéo, nhưng vẫn tính là chạm) =====
+local function makeDraggable(handle, target, onTap, canDrag)
+	local dragging = false
+	local dragInput = nil
+	local startPointer = Vector2.zero
+	local startPosition = Vector2.zero
+	local moved = false
+
+	connect(handle.InputBegan, function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging = true
+			dragInput = input
+			startPointer = Vector2.new(input.Position.X, input.Position.Y)
+			startPosition = getOffsetPosition(target)
+			moved = false
+		end
+	end)
+
+	connect(UserInputService.InputChanged, function(input)
+		if not dragging or not dragInput then
+			return
+		end
+		if canDrag and not canDrag() then
+			return
+		end
+		local isMouseMove = input.UserInputType == Enum.UserInputType.MouseMovement
+			and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+		if isMouseMove or input == dragInput then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - startPointer
+			if delta.Magnitude > TAP_THRESHOLD then
+				moved = true
+			end
+			setOffsetPosition(target, startPosition + delta)
+		end
+	end)
+
+	connect(UserInputService.InputEnded, function(input)
+		if not dragging or not dragInput then
+			return
+		end
+		local isMouseEnd = input.UserInputType == Enum.UserInputType.MouseButton1
+			and dragInput.UserInputType == Enum.UserInputType.MouseButton1
+		if isMouseEnd or input == dragInput then
+			dragging = false
+			dragInput = nil
+			if not moved and onTap then
+				onTap()
+			end
+		end
+	end)
+end
+
+-- ===== Mở / thu nhỏ menu =====
+local function showMenu()
+	setOffsetPosition(mainFrame, getOffsetPosition(orb))
+	mainFrame.Visible = true
+	orb.Visible = false
+end
+
+local function showOrb()
+	setOffsetPosition(orb, getOffsetPosition(mainFrame))
+	orb.Visible = true
+	mainFrame.Visible = false
+end
+
+-- ===== Trạng thái & làm mới giao diện =====
+local function setFlyStatus(text)
+	flyStatusLabel.Text = "Trạng thái bay: " .. text
+end
+
+local function setAimStatus(text)
+	aimStatusLabel.Text = "Aim: " .. text
+end
+
+local function refreshFlyUI()
+	flyToggleBtn.Text = flying and "Dừng bay" or "Bắt đầu bay"
+	flyToggleBtn.BackgroundColor3 = flying and Color3.fromRGB(200, 120, 40) or Color3.fromRGB(60, 160, 90)
+	switchNpcBtn.BackgroundColor3 = flying and Color3.fromRGB(70, 100, 160) or Color3.fromRGB(50, 55, 70)
+end
+
+local function updateFovVisual()
+	local screenSize = getScreenSize()
+	fovCircle.Size = UDim2.fromOffset(fovRadius * 2, fovRadius * 2)
+	fovCircle.Position = UDim2.fromOffset(screenSize.X * 0.5 + fovOffset.X, screenSize.Y * 0.5 + fovOffset.Y)
+	fovCircle.Visible = fovEnabled
+end
+
+local function refreshAimUI()
+	fovToggleBtn.Text = fovEnabled and "Vòng xanh: BẬT" or "Vòng xanh: TẮT"
+	fovToggleBtn.BackgroundColor3 = fovEnabled and Color3.fromRGB(0, 165, 95) or Color3.fromRGB(55, 65, 85)
+	aimToggleBtn.Text = aimEnabled and "Auto Aim: BẬT" or "Auto Aim: TẮT"
+	aimToggleBtn.BackgroundColor3 = aimEnabled and Color3.fromRGB(0, 165, 95) or Color3.fromRGB(55, 65, 85)
+	aimTapButton.Text = aimEnabled and "AIM ON" or "AIM OFF"
+	aimTapButton.BackgroundColor3 = aimEnabled and Color3.fromRGB(0, 105, 65) or Color3.fromRGB(22, 24, 32)
+	lockAimBtn.Text = aimLocked and "KHÓA: BẬT" or "KHÓA: TẮT"
+	lockAimBtn.BackgroundColor3 = aimLocked and Color3.fromRGB(65, 85, 125) or Color3.fromRGB(45, 125, 85)
+end
+
+local function setAimSpeed(value)
+	aimSpeed = math.clamp(value, MIN_AIM_SPEED, MAX_AIM_SPEED)
+	aimSpeed = math.floor(aimSpeed * 100 + 0.5) / 100
+	aimSpeedBox.Text = tostring(aimSpeed)
+	sliderFill.Size = UDim2.new((aimSpeed - MIN_AIM_SPEED) / (MAX_AIM_SPEED - MIN_AIM_SPEED), 0, 1, 0)
+end
+
+local function nudgeFov(dx, dy)
+	local screenSize = getScreenSize()
+	fovOffset = Vector2.new(
+		math.clamp(fovOffset.X + dx, -screenSize.X * 0.45, screenSize.X * 0.45),
+		math.clamp(fovOffset.Y + dy, -screenSize.Y * 0.45, screenSize.Y * 0.45)
+	)
+	updateFovVisual()
+end
+
+-- ===== Theo dõi NPC =====
+local function registerHumanoid(instance)
+	if instance:IsA("Humanoid") then
+		npcSet[instance] = true
+	end
+end
+
+local function unregisterHumanoid(instance)
+	if instance:IsA("Humanoid") then
+		npcSet[instance] = nil
+	end
+end
+
+for _, descendant in ipairs(workspace:GetDescendants()) do
+	registerHumanoid(descendant)
+end
+connect(workspace.DescendantAdded, registerHumanoid)
+connect(workspace.DescendantRemoving, unregisterHumanoid)
+
+local function getNpcHead(humanoid)
+	if not humanoid or not humanoid.Parent or not humanoid:IsDescendantOf(workspace) then
+		return nil
+	end
+	local model = humanoid.Parent
+	if not model:IsA("Model") or Players:GetPlayerFromCharacter(model) or humanoid.Health <= 0 then
+		return nil
+	end
+	local head = model:FindFirstChild("Head")
+	return (head and head:IsA("BasePart")) and head or nil
+end
+
+-- Danh sách NPC hợp lệ, sắp xếp từ gần đến xa
+local function collectNpcs(fromPosition)
+	local list = {}
+	for humanoid in pairs(npcSet) do
+		local head = getNpcHead(humanoid)
+		if head then
+			table.insert(list, {
+				humanoid = humanoid,
+				head = head,
+				dist = (head.Position - fromPosition).Magnitude,
+			})
+		end
+	end
+	table.sort(list, function(a, b)
+		return a.dist < b.dist
+	end)
+	return list
+end
+
+local function getCharacterParts()
+	local character = player.Character
+	if not character then
+		return nil
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if humanoid and root and humanoid.Health > 0 then
+		return humanoid, root
+	end
+	return nil
+end
+
+local function getRootToFeet(humanoid, root)
+	if humanoid.RigType == Enum.HumanoidRigType.R6 then
+		return 3
+	end
+	return humanoid.HipHeight + root.Size.Y / 2
+end
+
+-- ===== Điều khiển bay =====
+local function stopFlying()
+	flying = false
+	targetHumanoid = nil
+	local humanoid = getCharacterParts()
+	if humanoid then
+		humanoid.PlatformStand = false
+	end
+	refreshFlyUI()
+	setFlyStatus("đang tắt")
+end
+
+local function startFlying()
+	flying = true
+	targetHumanoid = nil
+	refreshFlyUI()
+	setFlyStatus("đang tìm NPC...")
+end
+
+-- Đổi sang NPC gần kế tiếp (vòng lặp theo thứ tự khoảng cách)
+local function switchNpc()
+	if not flying then
+		setFlyStatus("hãy bật bay trước khi đổi NPC")
+		return
+	end
+	local _, root = getCharacterParts()
+	if not root then
+		return
+	end
+	local list = collectNpcs(root.Position)
+	if #list == 0 then
+		targetHumanoid = nil
+		setFlyStatus("không có NPC nào, đang chờ...")
+		return
+	end
+	local nextIndex = 1
+	for i, entry in ipairs(list) do
+		if entry.humanoid == targetHumanoid then
+			nextIndex = (i % #list) + 1
+			break
+		end
+	end
+	targetHumanoid = list[nextIndex].humanoid
+end
+
+-- ===== Điều khiển aim =====
+local function findAimTarget()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return nil
+	end
+
+	local screenSize = getScreenSize()
+	local center = Vector2.new(screenSize.X * 0.5 + fovOffset.X, screenSize.Y * 0.5 + fovOffset.Y)
+	local myChar = player.Character
+	local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChild("Head"))
+	local myPos = myRoot and myRoot.Position or camera.CFrame.Position
+
+	local best = nil
+	local bestDist = math.huge
+
+	local function consider(head, anchor, name)
+		local sp, onScreen = camera:WorldToViewportPoint(head.Position)
+		if not onScreen or sp.Z <= 0 then
+			return
+		end
+		if (Vector2.new(sp.X, sp.Y) - center).Magnitude > fovRadius then
+			return
+		end
+		local dist = (anchor.Position - myPos).Magnitude
+		if dist < bestDist then
+			bestDist = dist
+			best = { head = head, name = name, dist = dist }
+		end
+	end
+
+	for humanoid in pairs(npcSet) do
+		local head = getNpcHead(humanoid)
+		if head then
+			consider(head, humanoid.Parent:FindFirstChild("HumanoidRootPart") or head, humanoid.Parent.Name)
+		end
+	end
+
+	for _, other in ipairs(Players:GetPlayers()) do
+		if other ~= player then
+			local char = other.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local head = char and char:FindFirstChild("Head")
+			if hum and hum.Health > 0 and head and head:IsA("BasePart") then
+				consider(head, char:FindFirstChild("HumanoidRootPart") or head, other.Name)
+			end
+		end
+	end
+
+	return best
+end
+
+-- ===== Kết nối sự kiện =====
+makeDraggable(titleBar, mainFrame, nil)
+makeDraggable(orb, orb, function()
+	if orb.Visible then
+		showMenu()
+	end
+end)
+makeDraggable(aimTapButton, aimTapButton, function()
+	aimEnabled = not aimEnabled
+	refreshAimUI()
+end, function()
+	return not aimLocked
+end)
+
+connect(minimizeBtn.Activated, showOrb)
+
+connect(flyToggleBtn.Activated, function()
+	if flying then
+		stopFlying()
+	else
+		startFlying()
+	end
+end)
+
+connect(switchNpcBtn.Activated, switchNpc)
+
+connect(heightBox.FocusLost, function()
+	local value = tonumber(heightBox.Text)
+	if value then
+		currentHeight = math.clamp(value, MIN_HEIGHT, MAX_HEIGHT)
+	end
+	heightBox.Text = tostring(currentHeight)
+end)
+
+connect(fovToggleBtn.Activated, function()
+	fovEnabled = not fovEnabled
+	refreshAimUI()
+	updateFovVisual()
+end)
+
+connect(aimToggleBtn.Activated, function()
+	aimEnabled = not aimEnabled
+	refreshAimUI()
+end)
+
+connect(btnUp.Activated, function() nudgeFov(0, -NUDGE_STEP) end)
+connect(btnDown.Activated, function() nudgeFov(0, NUDGE_STEP) end)
+connect(btnLeft.Activated, function() nudgeFov(-NUDGE_STEP, 0) end)
+connect(btnRight.Activated, function() nudgeFov(NUDGE_STEP, 0) end)
+connect(btnCenter.Activated, function()
+	fovOffset = Vector2.zero
+	updateFovVisual()
+end)
+
+connect(fovSizeBox.FocusLost, function()
+	local value = tonumber(fovSizeBox.Text)
+	if value then
+		fovRadius = math.clamp(value, MIN_FOV, MAX_FOV)
+	end
+	fovSizeBox.Text = tostring(fovRadius)
+	updateFovVisual()
+end)
+
+connect(aimSpeedBox.FocusLost, function()
+	local value = tonumber(aimSpeedBox.Text)
+	if value then
+		setAimSpeed(value)
+	else
+		aimSpeedBox.Text = tostring(aimSpeed)
+	end
+end)
+
+local slidingAim = false
+connect(sliderTrack.InputBegan, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		slidingAim = true
+		local rel = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / math.max(sliderTrack.AbsoluteSize.X, 1), 0, 1)
+		setAimSpeed(MIN_AIM_SPEED + (MAX_AIM_SPEED - MIN_AIM_SPEED) * rel)
+	end
+end)
+
+connect(UserInputService.InputChanged, function(input)
+	if slidingAim and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local rel = math.clamp((input.Position.X - sliderTrack.AbsolutePosition.X) / math.max(sliderTrack.AbsoluteSize.X, 1), 0, 1)
+		setAimSpeed(MIN_AIM_SPEED + (MAX_AIM_SPEED - MIN_AIM_SPEED) * rel)
+	end
+end)
+
+connect(UserInputService.InputEnded, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		slidingAim = false
+	end
+end)
+
+connect(createAimBtn.Activated, function()
+	aimButtonCreated = true
+	aimTapButton.Visible = true
+	refreshAimUI()
+	setAimStatus("đã tạo nút AIM nổi. Chạm để bật/tắt, mở khóa để kéo.")
+end)
+
+connect(hideAimBtn.Activated, function()
+	aimEnabled = false
+	aimButtonCreated = false
+	aimTapButton.Visible = false
+	refreshAimUI()
+	setAimStatus("đã ẩn nút AIM và tắt Auto Aim.")
+end)
+
+connect(lockAimBtn.Activated, function()
+	aimLocked = not aimLocked
+	refreshAimUI()
+	setAimStatus(aimLocked and "đã khóa vị trí nút AIM." or "đã mở khóa, có thể kéo nút AIM.")
+end)
+
+-- ===== Vòng lặp bay =====
+connect(RunService.Heartbeat, function(deltaTime)
+	if not flying then
+		return
+	end
+	local humanoid, root = getCharacterParts()
+	if not humanoid then
+		setFlyStatus("chờ nhân vật hồi sinh...")
+		return
+	end
+
+	if not humanoid.PlatformStand then
+		humanoid.PlatformStand = true
+	end
+
+	local head = getNpcHead(targetHumanoid)
+	if not head then
+		local list = collectNpcs(root.Position)
+		if list[1] then
+			targetHumanoid = list[1].humanoid
+			head = list[1].head
+		end
+		if not head then
+			targetHumanoid = nil
+			setFlyStatus("không có NPC nào, đang chờ...")
+			return
+		end
+	end
+
+	local headTop = head.Position + Vector3.new(0, head.Size.Y / 2, 0)
+	local goal = headTop + Vector3.new(0, currentHeight + getRootToFeet(humanoid, root), 0)
+	local offset = goal - root.Position
+	local step = FLY_SPEED * deltaTime
+	local newPosition
+	if offset.Magnitude <= step then
+		newPosition = goal
+	else
+		newPosition = root.Position + offset.Unit * step
+	end
+
+	root.CFrame = CFrame.new(newPosition) * root.CFrame.Rotation
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	setFlyStatus("đang ở trên đầu " .. head.Parent.Name)
+end)
+
+-- ===== Vòng lặp render: xoay cầu vồng + Auto Aim =====
+connect(RunService.RenderStepped, function(deltaTime)
+	orbGradient.Rotation = (orbGradient.Rotation + 180 * deltaTime) % 360
+	if aimTapButton.Visible then
+		aimTapGradient.Rotation = (aimTapGradient.Rotation + 180 * deltaTime) % 360
+	end
+
+	if not aimEnabled then
+		return
+	end
+
+	local camera = workspace.CurrentCamera
+	local target = findAimTarget()
+	if target and camera then
+		local goal = CFrame.lookAt(camera.CFrame.Position, target.head.Position)
+		camera.CFrame = camera.CFrame:Lerp(goal, math.clamp(aimSpeed, MIN_AIM_SPEED, MAX_AIM_SPEED))
+		setAimStatus("khóa " .. target.name .. " (" .. math.floor(target.dist) .. " m)")
+	else
+		setAimStatus("chờ mục tiêu trong vòng")
+	end
+end)
+
+connect(screenGui:GetPropertyChangedSignal("AbsoluteSize"), function()
+	setOffsetPosition(orb, getOffsetPosition(orb))
+	setOffsetPosition(mainFrame, getOffsetPosition(mainFrame))
+	updateFovVisual()
+end)
+
+-- ===== Dọn dẹp =====
+local function cleanup()
+	if destroyed then
+		return
+	end
+	destroyed = true
+	flying = false
+	aimEnabled = false
+	targetHumanoid = nil
+	local humanoid = getCharacterParts()
+	if humanoid then
+		humanoid.PlatformStand = false
+	end
+	for _, conn in ipairs(connections) do
+		conn:Disconnect()
+	end
+	table.clear(connections)
+	table.clear(npcSet)
+	if screenGui.Parent then
+		screenGui:Destroy()
+	end
+end
+
+connect(closeBtn.Activated, cleanup)
+screenGui.Destroying:Connect(cleanup)
+
+-- ===== Khởi tạo =====
+setOffsetPosition(orb, Vector2.new(ORB_START.X, ORB_START.Y))
+setAimSpeed(aimSpeed)
+refreshFlyUI()
+refreshAimUI()
+updateFovVisual()
+setFlyStatus("đang tắt")
+setAimStatus("đang tắt")
